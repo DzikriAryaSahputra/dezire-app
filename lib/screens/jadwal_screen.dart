@@ -1,5 +1,9 @@
+import 'dart:io';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:image_picker/image_picker.dart';
+import '../services/notification_service.dart'; // <--- Import file notifikasi kita
 
 class JadwalScreen extends StatefulWidget {
   const JadwalScreen({super.key});
@@ -49,9 +53,7 @@ class _JadwalScreenState extends State<JadwalScreen> {
       lastDate: DateTime(2030),
       builder: (context, child) {
         return Theme(
-          data: Theme.of(context).copyWith(
-            colorScheme: const ColorScheme.light(primary: Colors.teal),
-          ),
+          data: Theme.of(context).copyWith(colorScheme: const ColorScheme.light(primary: Colors.teal)),
           child: child!,
         );
       },
@@ -66,13 +68,13 @@ class _JadwalScreenState extends State<JadwalScreen> {
     }
   }
 
-  // --- FORM TAMBAH JADWAL DIPERBARUI ---
+  // --- FORM TAMBAH JADWAL (DENGAN NOTIFIKASI) ---
   void _tampilkanFormTambahJadwal() {
     TextEditingController judulController = TextEditingController();
     TimeOfDay waktuTerpilih = TimeOfDay.now();
     String tipeTerpilih = "Produktivitas";
-    // Variabel baru untuk menampung tanggal di dalam form
     DateTime tanggalForm = tanggalTerpilih; 
+    bool isRutinMingguan = false; 
 
     showModalBottomSheet(
       context: context,
@@ -108,29 +110,22 @@ class _JadwalScreenState extends State<JadwalScreen> {
                       labelText: "Kategori",
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                     ),
-                    items: ["Fisik", "Spiritual", "Produktivitas"].map((String value) {
-                      return DropdownMenuItem<String>(value: value, child: Text(value));
-                    }).toList(),
-                    onChanged: (newValue) {
-                      setModalState(() => tipeTerpilih = newValue!);
-                    },
+                    items: ["Fisik", "Spiritual", "Produktivitas"].map((String value) => DropdownMenuItem<String>(value: value, child: Text(value))).toList(),
+                    onChanged: (newValue) => setModalState(() => tipeTerpilih = newValue!),
                   ),
                   const SizedBox(height: 16),
 
-                  // TAMPILAN PILIH TANGGAL (BARU)
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text("Tanggal:", style: TextStyle(fontWeight: FontWeight.bold)),
+                      const Text("Tanggal Mulai:", style: TextStyle(fontWeight: FontWeight.bold)),
                       TextButton.icon(
                         icon: const Icon(Icons.calendar_today, size: 18),
                         label: Text("${tanggalForm.day}/${tanggalForm.month}/${tanggalForm.year}"),
                         onPressed: () async {
                           final DateTime? tanggalBaru = await showDatePicker(
-                            context: context, 
-                            initialDate: tanggalForm,
-                            firstDate: DateTime(2020),
-                            lastDate: DateTime(2030),
+                            context: context, initialDate: tanggalForm,
+                            firstDate: DateTime(2020), lastDate: DateTime(2030),
                           );
                           if (tanggalBaru != null) setModalState(() => tanggalForm = tanggalBaru);
                         },
@@ -138,7 +133,6 @@ class _JadwalScreenState extends State<JadwalScreen> {
                     ],
                   ),
                   
-                  // TAMPILAN PILIH JAM
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
@@ -155,34 +149,61 @@ class _JadwalScreenState extends State<JadwalScreen> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 24),
+
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text("Jadwal Rutin Mingguan", style: TextStyle(fontWeight: FontWeight.bold)),
+                    subtitle: Text("Ulangi setiap hari ${_getNamaHariSingkat(tanggalForm.weekday)}", style: const TextStyle(fontSize: 12)),
+                    activeColor: Colors.teal,
+                    value: isRutinMingguan,
+                    onChanged: (bool value) => setModalState(() => isRutinMingguan = value),
+                  ),
+                  const SizedBox(height: 16),
 
                   SizedBox(
                     width: double.infinity,
                     child: ElevatedButton(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.teal,
-                        foregroundColor: Colors.white,
+                        backgroundColor: Colors.teal, foregroundColor: Colors.white,
                         padding: const EdgeInsets.symmetric(vertical: 16),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       ),
                       onPressed: () async {
                         if (judulController.text.isEmpty) return;
 
-                        // Menggunakan tanggalForm dari pilihan user, BUKAN tanggal layar
                         String formatTanggal = "${tanggalForm.year}-${tanggalForm.month.toString().padLeft(2, '0')}-${tanggalForm.day.toString().padLeft(2, '0')}";
-                        String jam = waktuTerpilih.hour.toString().padLeft(2, '0');
-                        String menit = waktuTerpilih.minute.toString().padLeft(2, '0');
-                        String formatWaktu = "$jam:$menit";
+                        String formatWaktu = "${waktuTerpilih.hour.toString().padLeft(2, '0')}:${waktuTerpilih.minute.toString().padLeft(2, '0')}";
 
+                        // 1. SIMPAN KE FIREBASE
                         await FirebaseFirestore.instance.collection('schedules').add({
                           "title": judulController.text,
                           "time": formatWaktu,
                           "type": tipeTerpilih,
-                          "date": formatTanggal,
-                          "isCompleted": false,
+                          "date": formatTanggal, 
+                          "isRecurring": isRutinMingguan, 
+                          "repeatDay": tanggalForm.weekday, 
+                          "completedDates": [], 
+                          "isCompleted": false, 
                           "createdAt": FieldValue.serverTimestamp(),
                         });
+
+                        // 2. PASANG ALARM NOTIFIKASI
+                        DateTime waktuAlarm = DateTime(
+                          tanggalForm.year, tanggalForm.month, tanggalForm.day,
+                          waktuTerpilih.hour, waktuTerpilih.minute,
+                        );
+
+                        // Pasang alarm hanya jika waktunya belum lewat
+                        if (waktuAlarm.isAfter(DateTime.now())) {
+                          int idUnik = DateTime.now().millisecondsSinceEpoch.remainder(100000);
+                          
+                          await NotificationService.jadwalkanNotifikasi(
+                            id: idUnik,
+                            title: "Waktunya: ${judulController.text}",
+                            body: "Ayo buka DeZire dan kerjakan tugasmu sekarang!",
+                            waktuNyala: waktuAlarm,
+                          );
+                        }
 
                         if (context.mounted) Navigator.pop(context);
                       },
@@ -197,6 +218,63 @@ class _JadwalScreenState extends State<JadwalScreen> {
         );
       },
     );
+  }
+
+  // --- FUNGSI KAMERA & UPLOAD BUKTI (BASE64) ---
+  Future<void> _unggahBuktiSelesai(String jadwalId, bool isRutin, String formatTanggalCari) async {
+    final ImagePicker picker = ImagePicker();
+    
+    final XFile? foto = await picker.pickImage(
+      source: ImageSource.camera, 
+      imageQuality: 25, 
+      maxWidth: 500,    
+    );
+
+    if (foto != null && context.mounted) {
+      showDialog(
+        context: context,
+        barrierDismissible: false,
+        builder: (BuildContext context) {
+          return const Center(
+            child: Card(
+              child: Padding(
+                padding: EdgeInsets.all(20.0),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircularProgressIndicator(color: Colors.teal),
+                    SizedBox(height: 16),
+                    Text("Memproses bukti...", style: TextStyle(fontWeight: FontWeight.bold))
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      );
+
+      try {
+        File fileFoto = File(foto.path);
+        List<int> imageBytes = await fileFoto.readAsBytes();
+        String base64Image = base64Encode(imageBytes);
+
+        if (isRutin) {
+          await FirebaseFirestore.instance.collection('schedules').doc(jadwalId).update({
+            "completedDates": FieldValue.arrayUnion([formatTanggalCari]),
+            "proofImage": base64Image 
+          });
+        } else {
+          await FirebaseFirestore.instance.collection('schedules').doc(jadwalId).update({
+            "isCompleted": true,
+            "proofImage": base64Image 
+          });
+        }
+      } catch (e) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Gagal memproses: $e")));
+      } finally {
+        if (context.mounted) Navigator.pop(context); 
+      }
+    }
   }
 
   @override
@@ -223,42 +301,33 @@ class _JadwalScreenState extends State<JadwalScreen> {
       ),
       body: Column(
         children: [
+          // TIMELINE HORIZONTAL
           Container(
-            height: 85,
-            margin: const EdgeInsets.only(top: 10, bottom: 10),
+            height: 85, margin: const EdgeInsets.only(top: 10, bottom: 10),
             child: ListView.builder(
-              controller: _scrollController,
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
+              controller: _scrollController, scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 16),
               itemCount: daftarTanggal.length,
               itemBuilder: (context, index) {
-                final tanggalBulanIni = daftarTanggal[index];
-                final isSelected = tanggalBulanIni.year == tanggalTerpilih.year && 
-                                   tanggalBulanIni.month == tanggalTerpilih.month && 
-                                   tanggalBulanIni.day == tanggalTerpilih.day;
-                final isHariIniNyata = tanggalBulanIni.year == DateTime.now().year && 
-                                       tanggalBulanIni.month == DateTime.now().month && 
-                                       tanggalBulanIni.day == DateTime.now().day;
+                final tgl = daftarTanggal[index];
+                final isSelected = tgl.year == tanggalTerpilih.year && tgl.month == tanggalTerpilih.month && tgl.day == tanggalTerpilih.day;
+                final isHariIniNyata = tgl.year == DateTime.now().year && tgl.month == DateTime.now().month && tgl.day == DateTime.now().day;
 
                 return GestureDetector(
-                  onTap: () => setState(() => tanggalTerpilih = tanggalBulanIni),
+                  onTap: () => setState(() => tanggalTerpilih = tgl),
                   child: Container(
-                    width: 65,
-                    margin: const EdgeInsets.only(right: 12),
+                    width: 65, margin: const EdgeInsets.only(right: 12),
                     decoration: BoxDecoration(
                       color: isSelected ? Colors.teal : Colors.white,
                       borderRadius: BorderRadius.circular(20),
                       border: isHariIniNyata && !isSelected ? Border.all(color: Colors.teal, width: 2) : null,
-                      boxShadow: [
-                        if (!isSelected) BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 4, offset: const Offset(0, 2)),
-                      ],
+                      boxShadow: [if (!isSelected) BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 4, offset: const Offset(0, 2))],
                     ),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Text(_getNamaHariSingkat(tanggalBulanIni.weekday), style: TextStyle(color: isSelected ? Colors.white70 : Colors.grey[600], fontWeight: FontWeight.w500, fontSize: 14)),
+                        Text(_getNamaHariSingkat(tgl.weekday), style: TextStyle(color: isSelected ? Colors.white70 : Colors.grey[600], fontWeight: FontWeight.w500, fontSize: 14)),
                         const SizedBox(height: 4),
-                        Text(tanggalBulanIni.day.toString(), style: TextStyle(color: isSelected ? Colors.white : Colors.black87, fontWeight: FontWeight.bold, fontSize: 20)),
+                        Text(tgl.day.toString(), style: TextStyle(color: isSelected ? Colors.white : Colors.black87, fontWeight: FontWeight.bold, fontSize: 20)),
                       ],
                     ),
                   ),
@@ -267,35 +336,28 @@ class _JadwalScreenState extends State<JadwalScreen> {
             ),
           ),
           
+          // DAFTAR JADWAL
           Expanded(
             child: StreamBuilder<QuerySnapshot>(
-              stream: FirebaseFirestore.instance
-                  .collection('schedules')
-                  .where('date', isEqualTo: formatTanggalCari)
-                  // HAPUS .orderBy('time') DISINI! Kita pindahkan logikanya ke bawah.
-                  .snapshots(),
+              stream: FirebaseFirestore.instance.collection('schedules').snapshots(),
               builder: (context, snapshot) {
-                // Tambahkan penangkap error agar jika gagal kita tahu sebabnya
-                if (snapshot.hasError) {
-                  return Center(child: Text('Terjadi kesalahan: ${snapshot.error}'));
-                }
-
-                if (snapshot.connectionState == ConnectionState.waiting) {
-                  return const Center(child: CircularProgressIndicator(color: Colors.teal));
-                }
-
+                if (snapshot.hasError) return Center(child: Text('Error: ${snapshot.error}'));
+                if (snapshot.connectionState == ConnectionState.waiting) return const Center(child: CircularProgressIndicator(color: Colors.teal));
                 if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-                  return const Center(
-                    child: Text("Tidak ada jadwal untuk tanggal ini.\nWaktunya bersantai!", 
-                    textAlign: TextAlign.center, style: TextStyle(color: Colors.grey, fontSize: 16)),
-                  );
+                  return const Center(child: Text("Waktunya bersantai!", style: TextStyle(color: Colors.grey, fontSize: 16)));
                 }
 
-                // PENGURUTAN JAM DILAKUKAN DI SINI (Di Aplikasi, bukan di Firebase)
-                final jadwalList = snapshot.data!.docs.toList();
-                jadwalList.sort((a, b) {
-                  return a['time'].toString().compareTo(b['time'].toString());
-                });
+                final jadwalList = snapshot.data!.docs.where((doc) {
+                  var data = doc.data() as Map<String, dynamic>;
+                  bool isRutin = data['isRecurring'] ?? false;
+                  return isRutin ? data['repeatDay'] == tanggalTerpilih.weekday : data['date'] == formatTanggalCari;
+                }).toList();
+
+                jadwalList.sort((a, b) => (a['time'].toString()).compareTo(b['time'].toString()));
+
+                if (jadwalList.isEmpty) {
+                  return const Center(child: Text("Tidak ada jadwal untuk tanggal ini.", style: TextStyle(color: Colors.grey, fontSize: 16)));
+                }
 
                 return ListView.builder(
                   padding: const EdgeInsets.all(16),
@@ -303,12 +365,15 @@ class _JadwalScreenState extends State<JadwalScreen> {
                   itemBuilder: (context, index) {
                     var jadwal = jadwalList[index].data() as Map<String, dynamic>;
                     String jadwalId = jadwalList[index].id;
+                    
+                    bool isRutin = jadwal['isRecurring'] ?? false;
+                    List<dynamic> completedDates = jadwal['completedDates'] ?? [];
+                    bool isSelesai = isRutin ? completedDates.contains(formatTanggalCari) : (jadwal["isCompleted"] ?? false);
 
                     return Container(
                       margin: const EdgeInsets.only(bottom: 16),
                       decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(16),
+                        color: Colors.white, borderRadius: BorderRadius.circular(16),
                         boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 10, offset: const Offset(0, 4))],
                       ),
                       child: Padding(
@@ -328,13 +393,20 @@ class _JadwalScreenState extends State<JadwalScreen> {
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      Text(
-                                        jadwal["title"],
-                                        style: TextStyle(
-                                          fontSize: 18, fontWeight: FontWeight.bold,
-                                          decoration: jadwal["isCompleted"] ? TextDecoration.lineThrough : null,
-                                          color: jadwal["isCompleted"] ? Colors.grey : Colors.black87,
-                                        ),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              jadwal["title"],
+                                              style: TextStyle(
+                                                fontSize: 18, fontWeight: FontWeight.bold,
+                                                decoration: isSelesai ? TextDecoration.lineThrough : null,
+                                                color: isSelesai ? Colors.grey : Colors.black87,
+                                              ),
+                                            ),
+                                          ),
+                                          if (isRutin) const Icon(Icons.repeat, size: 16, color: Colors.teal),
+                                        ],
                                       ),
                                       const SizedBox(height: 4),
                                       Row(
@@ -349,9 +421,7 @@ class _JadwalScreenState extends State<JadwalScreen> {
                                 ),
                                 IconButton(
                                   icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-                                  onPressed: () {
-                                    FirebaseFirestore.instance.collection('schedules').doc(jadwalId).delete();
-                                  },
+                                  onPressed: () => FirebaseFirestore.instance.collection('schedules').doc(jadwalId).delete(),
                                 )
                               ],
                             ),
@@ -359,7 +429,7 @@ class _JadwalScreenState extends State<JadwalScreen> {
                             Divider(color: Colors.grey[200], thickness: 1),
                             const SizedBox(height: 8),
 
-                            jadwal["isCompleted"]
+                            isSelesai
                                 ? Row(
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     children: [
@@ -378,10 +448,8 @@ class _JadwalScreenState extends State<JadwalScreen> {
                                       ),
                                       icon: const Icon(Icons.camera_alt),
                                       label: const Text("Kirim Bukti Selesai", style: TextStyle(fontWeight: FontWeight.bold)),
-                                      onPressed: () async {
-                                        await FirebaseFirestore.instance.collection('schedules').doc(jadwalId).update({
-                                          "isCompleted": true
-                                        });
+                                      onPressed: () {
+                                        _unggahBuktiSelesai(jadwalId, isRutin, formatTanggalCari);
                                       },
                                     ),
                                   ),
